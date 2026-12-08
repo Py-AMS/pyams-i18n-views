@@ -24,6 +24,7 @@ from zope.interface import alsoProvides, implementer_only
 from zope.schema import ValidationError
 from zope.schema.fieldproperty import FieldProperty
 
+from myams_js.interfaces import IExtensionRegistration, IUIConfiguration
 from pyams_form.browser.widget import HTMLInputWidget
 from pyams_form.converter import BaseDataConverter
 from pyams_form.interfaces import DISPLAY_MODE, HIDDEN_MODE, IDataConverter, INPUT_MODE, \
@@ -35,14 +36,17 @@ from pyams_form.template import widget_template_config
 from pyams_form.util import expand_prefix
 from pyams_form.widget import FieldWidget, Widget
 from pyams_i18n.interfaces import II18nManager, INegotiator
+from pyams_i18n.language import BASE_LANGUAGES
 from pyams_i18n.schema import II18nField
 from pyams_i18n_views.interfaces import II18nWidget
 from pyams_layer.interfaces import IPyAMSLayer
 from pyams_utils.adapter import adapter_config
+from pyams_utils.dict import merge_dict
 from pyams_utils.interfaces.form import NO_VALUE
-from pyams_utils.registry import query_utility
+from pyams_utils.registry import query_utility, utility_config
 from pyams_utils.traversing import get_parent
-
+from pyams_zmi.interfaces import IAdminLayer
+from pyams_zmi.ui.widget import BaseWidgetUIConfiguration
 
 __docformat__ = 'restructuredtext'
 
@@ -199,3 +203,64 @@ class I18nWidget(HTMLInputWidget, Widget):
 def I18nFieldWidget(field, request):  # pylint: disable=invalid-name
     """I18n field widget factory"""
     return FieldWidget(field, I18nWidget(request))
+
+
+@adapter_config(required=(II18nWidget, IAdminLayer),
+                provides=IUIConfiguration)
+class I18nWidgetUIConfiguration(BaseWidgetUIConfiguration):
+    """I18n base widget UI configuration"""
+    
+    subtype = None
+
+    def to_ui_config(self, **kwargs):
+        widget = self.context
+        request = self.request
+        translate = request.localizer.translate
+        widget_config = None
+        widget_value = {}
+        for index, lang in enumerate(widget.languages):
+            lang_widget = widget.get_widget(lang)
+            if index == 0:
+                ui_configuration = request.registry.queryMultiAdapter((lang_widget, request),
+                                                                      IUIConfiguration)
+                if ui_configuration is not None:
+                    widget_config = ui_configuration.to_ui_config(**kwargs)
+            widget_value[lang] = value = lang_widget.value
+            if value is not None:
+                value_configuration = request.registry.queryMultiAdapter((value, request),
+                                                                         IUIConfiguration)
+                if value_configuration is not None:
+                    widget_value[lang] = value_configuration.to_ui_config(widget=lang_widget, **kwargs)
+        return merge_dict({
+            'type': 'form.i18n',
+            'name': widget.field.getName(),
+            'default_value': {
+                lang: widget_value.get(lang)
+                for lang in widget.languages
+            },
+            'props': {
+                'subtype': widget_config.get('type'),
+                'prefix': f'{widget.form.prefix}{widget.form.widgets.prefix}',
+                'langs': widget.languages,
+                'lang_labels': {
+                    lang: translate(BASE_LANGUAGES.get(lang))
+                    for lang in widget.languages
+                },
+                'sub_props': widget_config.get('props', {})
+            }
+        }, super().to_ui_config(**kwargs))
+
+
+@utility_config(name='i18n.configuration',
+                provides=IExtensionRegistration)
+class I18nConfigurationRegistration:
+    """I18n configuration registration utility"""
+    
+    name = 'MyAMS i18n configuration'
+    key = 'i18n'
+    
+    @property
+    def configuration(self):
+        return {
+            'flags_base_url': '/--static--/pyams_i18n/img/flags/'
+        }
